@@ -696,6 +696,13 @@ test('M4 Mesh Field deforms normal + gelGroups layers in WebGL and cleanly resto
     const ribbonTex = await makePngBlob(32, 100, (g, w, h) => {
       g.fillStyle = 'rgba(255, 220, 90, 1)'
       g.fillRect(6, 0, w - 12, h)
+      g.fillStyle = '#f8fbff'
+      g.fillRect(18, 30, 8, 12)
+      g.clearRect(18, 46, 8, 12)
+      g.fillStyle = 'rgba(248, 251, 255, 0.4)'
+      g.fillRect(18, 46, 8, 12)
+      g.fillStyle = '#806c62'
+      g.fillRect(18, 64, 8, 12)
     })
     const refTex = await makePngBlob(200, 220, () => {})
 
@@ -727,13 +734,12 @@ test('M4 Mesh Field deforms normal + gelGroups layers in WebGL and cleanly resto
     const puppet = await mountLiveRig(host, { manifest, rig, files })
     const pxRest = snapshotCanvas(puppet.canvas)
 
-    puppet.setPose({
-      deform: {
-        bell_back: { grid: [6, 6], field: (_u, v, x) => [Math.sin(x * 0.06) * 8 * v, Math.cos(x * 0.05) * 6 * v] },
-        bell_front: { grid: [6, 6], field: (_u, v, x) => [Math.sin(x * 0.06) * 8 * v, Math.cos(x * 0.05) * 6 * v] },
-        ribbon: { grid: [3, 8], field: (_u, v) => [Math.sin(v * 5) * v * v * 14, 0] },
-      },
-    })
+    const deform = {
+      bell_back: { grid: [6, 6], field: (_u, v, x) => [Math.sin(x * 0.06) * 8 * v, Math.cos(x * 0.05) * 6 * v] },
+      bell_front: { grid: [6, 6], field: (_u, v, x) => [Math.sin(x * 0.06) * 8 * v, Math.cos(x * 0.05) * 6 * v] },
+      ribbon: { grid: [3, 8], field: (_u, v) => [Math.sin(v * 5) * v * v * 14, 0] },
+    }
+    puppet.setPose({ deform })
     const pxDeformed = snapshotCanvas(puppet.canvas)
 
     // Subsequent frame omits deform -> must cleanly restore exact rest pixels with 0 residue
@@ -746,6 +752,37 @@ test('M4 Mesh Field deforms normal + gelGroups layers in WebGL and cleanly resto
     const pxStyled = snapshotCanvas(puppet.canvas)
     puppet.setPose({})
     const pxAfterStyleReset = snapshotCanvas(puppet.canvas)
+
+    // The gel pass shares geometry with its knockout coverage. Lighting may only change RGB.
+    const light = { dirX: 1, shadeOpacity: 0, specularOpacity: 0.8, specularShift: -0.20,
+      specularCenter: [0.5, 0.5], specularRadius: [0.23, 0.22] }
+    function glossCenter(dirX) {
+      puppet.setPose({ shading: { bell_front: { ...light, dirX } } })
+      const lit = snapshotCanvas(puppet.canvas)
+      let energy = 0, moment = 0
+      for (let i = 0; i < lit.length; i += 4) {
+        if (lit[i + 3] !== pxRest[i + 3]) throw new Error('Shading changed gel coverage')
+        const green = Math.max(0, lit[i + 1] - pxRest[i + 1])
+        energy += green
+        moment += green * ((i / 4) % manifest.canvas.width)
+      }
+      return moment / energy
+    }
+    const glossTravel = glossCenter(-1) - glossCenter(1)
+    puppet.setPose({ shading: { ribbon: { dirX: 1, shadeColor: 0, shadeOpacity: 1, shadeSoftness: 0.12, specularOpacity: 0 } } })
+    const shadowOnly = snapshotCanvas(puppet.canvas)
+    const pixel = (pixels, y) => pixels.slice(4 * (y * manifest.canvas.width + 106), 4 * (y * manifest.canvas.width + 106) + 4)
+    for (const y of [136, 152]) {
+      if (!pixel(pxRest, y).every((v, i) => v === pixel(shadowOnly, y)[i])) throw new Error('Shadow darkened a painted white rim')
+    }
+    if (pixel(shadowOnly, 170)[0] >= pixel(pxRest, 170)[0] - 20) throw new Error('Midtone shadow missing')
+    puppet.setPose({ deform, shading: { bell_front: { ...light, shadeOpacity: 0.3 }, ribbon: light } })
+    const litDeformed = snapshotCanvas(puppet.canvas)
+    for (let i = 3; i < litDeformed.length; i += 4) {
+      if (litDeformed[i] !== pxDeformed[i]) throw new Error('Shading changed deformed mesh coverage')
+    }
+    puppet.setPose({})
+    const afterLighting = snapshotCanvas(puppet.canvas)
 
     // Default validateGeometry=false skips checkGeometry on extreme fold; toggling true catches GeometryError
     const foldField = { ribbon: { grid: [4, 4], field: (u) => [(0.5 - u) * 260, 0] } }
@@ -795,6 +832,7 @@ test('M4 Mesh Field deforms normal + gelGroups layers in WebGL and cleanly resto
       deformedDiffCount: diffPixels(pxRest, pxDeformed),
       restoredDiffCount: diffPixels(pxRest, pxRestored),
       styledDiffCount: diffPixels(pxRest, pxStyled),
+      glossTravel, litDeformedDiff: diffPixels(pxDeformed, litDeformed), afterLightingDiff: diffPixels(pxRest, afterLighting),
       afterStyleResetDiffCount: diffPixels(pxRest, pxAfterStyleReset),
       defaultValidate,
       threwWhenDisabled,
@@ -808,6 +846,9 @@ test('M4 Mesh Field deforms normal + gelGroups layers in WebGL and cleanly resto
   assert.equal(result.restoredDiffCount, 0, 'Omitting deform on next frame must restore exact rest pixels (0 mismatch)')
   assert.ok(result.styledDiffCount > 200, 'Runtime opacity + tint must visibly change rendered WebGL pixels')
   assert.equal(result.afterStyleResetDiffCount, 0, 'Omitting opacity/tint must restore exact rest pixels (0 mismatch)')
+  assert.ok(result.glossTravel > 30, 'The gel highlight must slide opposite yaw inside the painted mesh')
+  assert.ok(result.litDeformedDiff > 300, 'The deformed gel and ordinary mesh must retain visible lighting')
+  assert.equal(result.afterLightingDiff, 0, 'Removing shading must restore the original gel pass')
   assert.equal(result.defaultValidate, false, 'mountLiveRig defaults validateGeometry to false for fast production playback')
   assert.equal(result.threwWhenDisabled, false, 'validateGeometry=false skips checkGeometry')
   assert.equal(result.threwWhenEnabled, true, 'setValidateGeometry(true) enables live GeometryError detection')

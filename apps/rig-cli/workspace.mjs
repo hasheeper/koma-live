@@ -85,7 +85,7 @@ export async function workspace(command, dir, argument, validateCandidate) {
       rig = state.history[next]
     }
     const model = createRig(manifest, rig)
-    validateCandidate?.(manifest, rig, model, { base, manifestHash: digest(bytes) })
+    await validateCandidate?.(manifest, rig, model, { base, manifestHash: digest(bytes) })
     if (command === 'preview') return previewRig(model, argument ? JSON.parse(await readFile(argument)) : {})
     if (command === 'inspect')
       return {

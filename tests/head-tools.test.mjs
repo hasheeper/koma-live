@@ -87,3 +87,45 @@ it('preserves unrelated morphs/axes and rejects dirty drafts or invalid geometry
   await save(configPath, { ...config, parameters: { yaw: { id: 'headYaw', deg: 14 }, pitch: { id: 'headPitch', upDeg: 5, downDeg: 11 } } })
   await expect(runAutoHead([root])).rejects.toThrow(/未保存草稿/)
 })
+
+it('rebakes and removes only generated roll grids, keeps the two-axis grid last and pins the neck', async () => {
+  const tilted = { ...config, parameters: { roll: { id: 'tilt', deg: 12 } },
+    geometry: { ...config.geometry, pinNeck: true } }
+  await save(configPath, tilted)
+  const first = await runAutoHead([root])
+  expect(first).toMatchObject({ targets: 1, rollGrids: 1, validatedSamples: 75, maxNeckDriftPx: 0 })
+  const doc = await load(rigPath)
+  expect(doc.morphs.map(m => m.axes.map(a => a.parameter))).toEqual([['tilt'], ['headYaw', 'headPitch']])
+  expect(doc.morphs[0].deltas[1]).toBeNull()
+  expect(await runAutoHead([root])).toMatchObject({ changed: false })
+  const authored = { ...doc.morphs[0], autoHead: undefined, axes: [{ parameter: 'bend', samples: [-15, 0, 15] }] }
+  await workspace('edit-save', slices, [{ op: 'set-morphs', morphs: [authored, ...doc.morphs] }])
+  await save(configPath, config)
+  await runAutoHead([root])
+  const after = await load(rigPath)
+  expect(after.morphs.map(m => m.axes[0].parameter)).toEqual(['bend', 'headYaw'])
+  expect(after.headCalibration.roll).toBeUndefined()
+})
+
+it('measures painted shell edges against their rest separation and blocks an over-limit bake', async () => {
+  const manifestPath = join(slices, 'manifest.json')
+  const manifest = await load(manifestPath)
+  const strip = manifest.layers[0]
+  manifest.layers.push(
+    { ...strip, layerId: 'crown', rect: [17, 56, 110, 16] },
+    { ...strip, layerId: 'rear', rect: [14, 56, 116, 16] },
+  )
+  await save(manifestPath, manifest)
+  const shellConfig = { ...config,
+    geometry: { faceLayer: 'strip', shellDome: { crown: 'crown', rear: [{ layerId: 'rear', side: 'both' }],
+      center: [72, 66], radii: [54, 15], releaseY: [73, 90], sampleRows: [61, 64, 67], maxThicknessDeltaPx: 2.5 } },
+    layers: { ...config.layers, crown: { role: 'crown', grid: [8, 4] }, rear: { role: 'back_hair', grid: [8, 4] } },
+  }
+  await save(configPath, shellConfig)
+  const accepted = await runAutoHead([root])
+  expect(accepted.shellMetrics.worst.deltaPx).toBeLessThan(2.5)
+  const original = await readFile(rigPath)
+  await save(configPath, { ...shellConfig, adjustments: { rear: { right: [9, 0] } } })
+  await expect(runAutoHead([root])).rejects.toThrow(/壳厚变化.*超过 2.5 px/)
+  expect(await readFile(rigPath)).toEqual(original)
+})

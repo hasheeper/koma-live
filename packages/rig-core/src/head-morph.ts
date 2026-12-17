@@ -8,10 +8,11 @@ const id = z.string().min(1)
 const divisions = z.int().min(1).max(MAX_FIELD_GRID)
 const angle = z.number().positive().lt(45)
 const rect = z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()])
-const roleSchema = z.enum(['face', 'crown', 'sideburn', 'front_bang', 'ahoge', 'ear', 'accessory', 'horn', 'back_hair'])
+const roleSchema = z.enum(['face', 'neck', 'crown', 'sideburn', 'front_bang', 'ahoge', 'ear', 'accessory', 'horn', 'back_hair'])
 
 const layerSchema = z.strictObject({
   role: roleSchema,
+  feature: z.enum(['contour', 'eye', 'nose', 'mouth']).optional(),
   grid: z.tuple([divisions, divisions]).optional(),
   zRatio: z.number().optional(),
   rootZRatio: z.number().optional(),
@@ -33,11 +34,24 @@ const adjustmentSchema = z.strictObject({
   rightDown: point.optional(),
 })
 
+const shellDomeSchema = z.strictObject({
+  crown: id,
+  rear: z.array(z.strictObject({ layerId: id, side: z.enum(['left', 'right', 'both']) })).min(1),
+  center: point,
+  radii: z.tuple([z.number().positive(), z.number().positive()]),
+  releaseY: point.refine(([top, bottom]) => bottom > top, '穹顶释放终点须低于起点'),
+  rearTurnY: point.refine(([top, bottom]) => bottom > top, '后脑过渡终点须低于起点').optional(),
+  sampleRows: z.array(z.number()).min(2).optional(),
+  maxThicknessDeltaPx: z.number().nonnegative().optional(),
+}).refine(s => s.maxThicknessDeltaPx === undefined || s.sampleRows !== undefined, '壳厚验收需要采样高度')
+const rollSchema = z.strictObject({ id, deg: angle })
+
 export const autoHeadConfigSchema = z.strictObject({
   format: z.literal('koma-rig.auto-head.v1'),
   parameters: z
     .strictObject({
       yaw: z.strictObject({ id, deg: angle }).optional(),
+      roll: rollSchema.optional(),
       pitch: z.strictObject({ id, upDeg: angle, downDeg: angle }).optional(),
     })
     .optional(),
@@ -46,6 +60,7 @@ export const autoHeadConfigSchema = z.strictObject({
     faceBox: rect.optional(),
     faceCenterX: z.number().optional(),
     neckAnchor: point.optional(),
+    neckSeatRatio: z.number().min(0).max(0.5).optional(),
     pinNeck: z.boolean().default(false),
     eyeCenters: z.tuple([point, point]).optional(),
     headDepthRatio: z.number().positive().default(0.30),
@@ -53,6 +68,9 @@ export const autoHeadConfigSchema = z.strictObject({
     faceRelief: z.number().min(0).max(1.5).default(0),
     crownDome: z.number().min(0).max(1.5).default(0),
     belowNeckFadePx: z.number().positive().optional(),
+    shellDome: shellDomeSchema.optional(),
+    cheekArc: z.number().min(0).max(1).optional(),
+    eyeArch: z.number().min(0).max(1).optional(),
   }),
   layers: z.record(id, layerSchema),
   adjustments: z.record(id, adjustmentSchema).optional(),
@@ -64,6 +82,7 @@ export const headCalibrationSchema = z.strictObject({
   neckAnchor: point,
   pinNeck: z.boolean(),
   yaw: z.strictObject({ id, deg: angle }),
+  roll: rollSchema.optional(),
   pitch: z.strictObject({ id, upDeg: angle, downDeg: angle }),
   headDepthRatio: z.number().positive(),
   skullSwingRatio: z.number().min(0).max(0.5),
@@ -79,6 +98,7 @@ type Rect = z.infer<typeof rect>
 // t = 0 is the top of the slice rect and t = 1 is the bottom of the slice rect.
 const ROLE_DEPTH: Record<AutoHeadLayerRole, [number, number]> = {
   face: [0, 0],
+  neck: [0, 0],
   crown: [0.025, 0.03],
   sideburn: [0.025, 0.06],
   front_bang: [0.035, 0.16],
@@ -207,6 +227,19 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
   if (yaw.id === pitch.id) throw new Error('左右转头和俯仰需要不同参数')
 
   const layers: Record<string, LayerCfg> = { [g.faceLayer]: { role: 'face' }, ...cfg.layers }
+  const roll = cfg.parameters?.roll
+  if (roll && [yaw.id, pitch.id].includes(roll.id)) throw new Error('歪头参数必须独立于转头和俯仰')
+  const dome = g.shellDome
+  const shellMembers = new Set<LayerCfg>()
+  if (dome) {
+    if (layers[dome.crown]?.role !== 'crown') throw new Error('共享穹顶需要 crown 图层 ' + dome.crown)
+    shellMembers.add(layers[dome.crown]!)
+    for (const { layerId } of dome.rear) {
+      const layer = layers[layerId]
+      if (layer?.role !== 'back_hair' || shellMembers.has(layer)) throw new Error('无效或重复的外壳图层 ' + layerId)
+      shellMembers.add(layer)
+    }
+  }
   const faceCfg = layers[g.faceLayer]!
   if (faceCfg.role !== 'face' || faceCfg.followPoint || faceCfg.eyePairCenters) {
     throw new Error('脸底必须使用共享 face 曲面')
@@ -216,6 +249,8 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
   }
   for (const [name, l] of Object.entries(layers)) {
     if (!slices.has(name)) throw new Error('未知头部图层 ' + name)
+    if (l.feature && l.role !== 'face') throw new Error('面部特征需要 face 曲面 ' + name)
+    if (l.role === 'neck' && g.neckSeatRatio === undefined) throw new Error('颈部随动需要 neckSeatRatio')
     if (l.eyePairCenters) {
       const [a, b] = l.eyePairCenters
       const [lx, ly, lw, lh] = slices.get(name)!
@@ -262,9 +297,15 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
     const sinP = Math.sin(pitchRad)
     const signY = ix === 0 ? 0 : Math.sign(ix)
     const yawMag = Math.abs(sinY) / Math.sin(13.5 * RAD)
+    const neckTravel = rx * sinY * (g.neckSeatRatio ?? 0)
 
     function evalCore(x: number, y: number, role: AutoHeadLayerRole, l: LayerCfg, t: number): Point {
       const u = (x - cx) / rx
+      if (role === 'neck') {
+        const throat = Math.exp(-((u / 0.46) ** 4))
+        const toChest = smoothstep((y - neck[1]) / (0.48 * fh))
+        return [neckTravel * throat * (1 - toChest), 0]
+      }
       const uc = boundedU(x)
       const vc = boundedV(y)
       const u2 = uc * uc
@@ -461,13 +502,54 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
       const rawH = Math.max(0, (neck[1] - y) / fh)
       const swingX = g.skullSwingRatio > 0 ? rx * g.skullSwingRatio * sinY * smoothstep(rawH / 0.92) : 0
 
-      return [dxTurn + dxCos + dxCheek + dxCrownFarTuck + dxPitch + swingX, (dyPitch + dyYaw) * (l.pitchScale ?? 1)]
+      let dx = dxTurn + dxCos + dxCheek + dxCrownFarTuck + dxPitch + swingX
+      if (role === 'face' && g.neckSeatRatio !== undefined) {
+        const jaw = smoothstep((y - symEyeY) / Math.max(1, neck[1] - symEyeY))
+        // Seat the jaw on the moving neck. Keep the feature depth and the pitch term independent.
+        dx += 0.90 * jaw * (neckTravel - (dxTurn - extraZ * sinY + dxCos + dxCheek))
+      }
+      const dy = (dyPitch + dyYaw) * (l.pitchScale ?? 1)
+      if (dome && shellMembers.has(l)) {
+        const nx = (x - dome.center[0]) / dome.radii[0]
+        const ny = Math.min(0, (y - dome.center[1]) / dome.radii[1])
+        const radius = Math.hypot(nx, ny)
+        const interior = role === 'crown' ? 1 - smoothstep((radius - 0.50) / 0.39) : 0
+        const release = smoothstep((y - dome.releaseY[0]) / (dome.releaseY[1] - dome.releaseY[0]))
+        const free = interior + (1 - interior) * release
+        // A common horizon transports the two painted outlines without erasing their rest thickness.
+        const horizonX = 0.27 * rz * sinY
+        const horizonY = 0.040 * rz * sinP
+        if (role === 'back_hair' && dome.rearTurnY) {
+          const [top, bottom] = dome.rearTurnY
+          const behindEar = smoothstep((y - top) / (bottom - top))
+          const toLengths = smoothstep((y - neck[1] - 0.35 * fh) / fh)
+          const backX = -0.23 * rx * sinY
+          // A rear surface can recede behind the ear while its visible grazing edge
+          // continues the crown's silhouette. Moving the entire scanline folds the rim inward.
+          const rimX = dome.radii[0] + 0.10 * Math.max(0, y - dome.center[1])
+          const radiusAcross = Math.abs(x - dome.center[0])
+          const rim = smoothstep((radiusAcross - rimX + 0.20 * dome.radii[0]) / (0.13 * dome.radii[0]))
+          const rearSurfaceX = backX + rim * (horizonX - backX)
+          return [horizonX + behindEar * (rearSurfaceX - horizonX + toLengths * (dx - rearSurfaceX)),
+            horizonY + release * (dy - horizonY)]
+        }
+        return [horizonX + free * (dx - horizonX), horizonY + free * (dy - horizonY)]
+      }
+      return [dx, dy]
     }
 
     function evalPoint(x: number, y: number, role: AutoHeadLayerRole, l: LayerCfg, t: number): Point {
       const fade = belowNeckAttenuation(y)
       if (fade <= 0) return [0, 0]
-      const [dx, dy] = evalCore(x, y, role, l, t)
+      let [dx, dy] = evalCore(x, y, role, l, t)
+      if (dome && role === 'front_bang' && t < 0.65) {
+        // The fringe emerges from the painted crown at this same canvas point.
+        const [, crownY, , crownH] = slices.get(dome.crown)!
+        const root = evalCore(x, y, 'crown', layers[dome.crown]!, clamp01((y - crownY) / crownH))
+        const free = smoothstep((t - 0.12) / (0.65 - 0.12))
+        dx = root[0] + free * (dx - root[0])
+        dy = root[1] + free * (dy - root[1])
+      }
       return [dx * fade, dy * fade]
     }
 
@@ -497,6 +579,8 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
   )
 
   const neckCorrections: Array<Point | null> = Array(9).fill(null)
+  const rollMorphs: LayerMorphGrid[] = []
+  const rollNeckPins = new Map<number, Point>()
 
   for (const name of orderedNames) {
     const l = layers[name]!
@@ -510,6 +594,54 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
     const grid: Point =
       l.grid ?? (name === g.faceLayer ? faceGrid : autoFollow ? [1, 1] : [autoDiv(w, fw), autoDiv(h, fh)])
     const corrections = cfg.adjustments?.[name]
+    let tiltGrid: LayerMorphGrid | undefined
+    if (roll && (l.role === 'face' || l.role === 'front_bang')) {
+      const amplitude = Math.sin(roll.deg * RAD)
+      const rollSample = (sign: number) => {
+        const sample: number[] = []
+        for (let j = 0; j <= grid[1]; j++) {
+          const v = j / grid[1]
+          const py = y + h * v
+          for (let i = 0; i <= grid[0]; i++) {
+            const px = x + w * i / grid[0]
+            // The mouth follows the jaw at its center. Retain just enough differential roll
+            // across the lip to keep the far corner from collapsing with yaw and pitch.
+            const rollX = l.feature === 'mouth' ? x + w / 2 + (px - x - w / 2) * 0.25 : px
+            const rollY = l.feature === 'mouth' ? y + h / 2 + (py - y - h / 2) * 0.25 : py
+            const u = (rollX - cx) / rx
+            let dx = 0, dy = 0
+            if (l.role === 'front_bang') {
+              const arc = smoothstep(v)
+              dx = sign * rx * 0.19 * arc
+              dy = -sign * ry * 0.10 * arc * u
+            } else if (l.feature === 'eye' || l.eyePairCenters) {
+              // The entire column and the blink polygon get exactly the same vertical offset.
+              dy = -sign * ry * 0.038 * u
+            } else {
+              const jaw = smoothstep((rollY - symEyeY) / (0.75 * ry))
+              const side = sign * u
+              const compressed = smoothstep((side + 0.03) / 0.84)
+              dx = -sign * rx * jaw * (0.09 + 0.22 * compressed)
+              dy = -sign * ry * jaw * u * (0.09 + 0.10 * compressed)
+            }
+            sample.push(dx * amplitude, dy * amplitude)
+          }
+        }
+        if (pinNeck && name === g.faceLayer) {
+          const pin = pinAnchorCell(grid, bounds, sample, neck)
+          if (pin) rollNeckPins.set(sign, pin)
+        }
+        const offset = rollNeckPins.get(sign)
+        if (offset) for (let k = 0; k < sample.length; k += 2) {
+          sample[k] = sample[k]! - offset[0]
+          sample[k + 1] = sample[k + 1]! - offset[1]
+        }
+        return sample.map(round4)
+      }
+      tiltGrid = { layerId: name, autoHead: 'roll', grid,
+        axes: [{ parameter: roll.id, samples: [-1, 0, 1] }], deltas: [rollSample(-1), null, rollSample(1)] }
+      rollMorphs.push(tiltGrid)
+    }
 
     const deltas = POSES.map((key, idx) => {
       const field = poseFields[idx]
@@ -521,7 +653,6 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
       // each grid column's px at the interpolated eye-center height sampleY(px). Zero linear extrapolation
       // overshoot, exact 0px alignment with face_base, and ∂y'/∂y === 1 vertically so deep blink never folds.
       const eyePair = l.eyePairCenters
-
       const d: number[] = []
       for (let j = 0; j <= grid[1]; j++) {
         const t = j / grid[1]
@@ -546,6 +677,33 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
             delta = field(autoFollow[0], autoFollow[1], l.role, l, 0.5)
           } else {
             delta = field(px, py, l.role, l, t)
+          }
+          // Contour and features have separate controls so sculpting the jaw never narrows the eye art.
+          if (l.feature === 'contour' && g.cheekArc && ax) {
+            const side = ax * (px - cx) / rx
+            const height = (py - symEyeY) / ry
+            const far = smoothstep((side - 0.36) / 0.54)
+            const near = smoothstep((-side - 0.32) / 0.57)
+            const socket = 1 - Math.exp(-((height / 0.27) ** 2))
+            const temple = Math.exp(-(((height + 0.51) / 0.36) ** 2))
+            const cheek = Math.exp(-(((height - 0.42) / 0.27) ** 2))
+            const jaw = smoothstep((height - 0.29) / 0.55)
+            delta[0] += ax * rx * g.cheekArc * socket *
+              (far * (-0.046 * temple + 0.038 * cheek - 0.033 * jaw) + jaw * 0.054 * near)
+          }
+          if (l.feature === 'eye' && g.eyeArch && ay) {
+            // A shared x-only eye line keeps the painted lids and their closure stencil in register.
+            const u = (px - cx) / rx
+            delta[1] -= ay * ry * 0.083 * g.eyeArch * (u * u - (symEyeSpan / rx) ** 2)
+          }
+          if ((l.feature === 'nose' || l.feature === 'mouth') && ax) {
+            const side = ax * (2 * i / grid[0] - 1)
+            const far = Math.max(0, side) ** 2
+            if (l.feature === 'nose') {
+              delta[0] -= ax * w * 0.032 * far
+            } else {
+              delta[0] += ax * w * (0.008 * Math.max(0, -side) ** 2 - 0.040 * far)
+            }
           }
           d.push(delta[0], delta[1])
         }
@@ -588,6 +746,14 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
       minJacobian = Math.min(minJacobian, minLatticeJacobian(grid, bounds, d))
       return d
     })
+
+    if (tiltGrid) for (const tilt of tiltGrid.deltas) {
+      if (!tilt) continue
+      for (const turn of deltas) {
+        const combined = turn ? turn.map((d, i) => d + tilt[i]!) : tilt
+        minJacobian = Math.min(minJacobian, minLatticeJacobian(grid, bounds, combined))
+      }
+    }
 
     morphs.push({
       layerId: name,
@@ -683,13 +849,16 @@ export function buildAutoHeadMorphs(manifest: SliceManifest, input: unknown) {
     neckAnchor: [round4(neck[0]), round4(neck[1])],
     pinNeck,
     yaw: { id: yaw.id, deg: yaw.deg },
+    ...(roll ? { roll } : {}),
     pitch: { id: pitch.id, upDeg: pitch.upDeg, downDeg: pitch.downDeg },
     headDepthRatio: g.headDepthRatio,
     skullSwingRatio: g.skullSwingRatio,
   }
 
   return {
-    morphs,
+    morphs: [...rollMorphs, ...morphs],
+    shellDome: dome,
+    roll: roll?.id,
     faceLayer: g.faceLayer,
     neckAnchor: neck,
     pinNeck,

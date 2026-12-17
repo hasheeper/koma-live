@@ -120,6 +120,34 @@ it('preserves diagonal gaze inputs and retains a shared aperture for unequal eye
   expect(wide.parts.find(p=>p.layerId===bad.eyes[0]!.iris)?.mask?.length).toBe(48)
 })
 
+it('carries a runtime stencil with its anchor and clears it on the next pose', () => {
+  const values = { ...neutral(model.caps).values, tiltX: 10 }
+  const points: [number, number][] = [[100, 80], [125, 80], [110, 90]]
+  const layers = ['psd-1', 'psd-3']
+  const pose = model.pose(values, {}, {}, 0, {}, {}, undefined, {
+    clipPolygons: [{ anchor: 'psd-2', points, layers }],
+  })
+  const mask = pose.parts.find(p => p.layerId === 'psd-1')!.mask!
+  expect(mask).toBe(pose.parts.find(p => p.layerId === 'psd-3')!.mask)
+  // The second contour point coincides with the child layer's registered pivot.
+  const child = pose.parts.find(p => p.layerId === 'psd-4')!
+  expect(mask[1]![0]).toBeCloseTo(child.pivot[0], 8)
+  expect(mask[1]![1]).toBeCloseTo(child.pivot[1], 8)
+  expect(model.pose(values).parts.every(p => !p.mask)).toBe(true)
+})
+
+it('blends slot variants for one pose and multiplies their layer opacity', () => {
+  const values = neutral(partsModel.caps).values
+  const mixed = partsModel.pose(values, { arm: 'down' }, {}, 0, {}, {}, undefined, {
+    slotMix: { arm: { down: .4, touch: .6 } }, opacity: { touch: .5 },
+  })
+  const part = (id: string) => mixed.parts.find(p => p.layerId === id)!
+  expect(part('down')).toMatchObject({ visible: true, opacity: .4 })
+  expect(part('touch')).toMatchObject({ visible: true, opacity: .3 })
+  expect(part('retract').visible).toBe(false)
+  expect(partsModel.pose(values, { arm: 'down' }).parts.find(p => p.layerId === 'touch')!.visible).toBe(false)
+})
+
 it('identifies flipped, nearly flat, and individually valid overlapping triangles', () => {
   const tri = [0, 0, 4, 0, 0, 4],
     indices = [0, 1, 2]

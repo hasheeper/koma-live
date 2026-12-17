@@ -331,6 +331,20 @@ live.setState('happy')
 
 ---
 
+### 4.1 逐层球面着色
+
+`puppet.setPose({ shading: { face: { dirX: headYaw, dirY: headPitch } } })` 在指定图层的 WebGL 网格上绘制柔和暗面与滑移高光。两个方向分量范围为 −1 到 1，均为零时恢复原画颜色。`surface: [x, y, w, h]` 使用静息画布像素，默认取当前切片范围。相邻的刘海和发冠可共用同一范围以衔接高光。
+
+`shadeColor`、`specularColor` 使用 RGB 整数，两种 `Opacity` 字段为 0 到 1，`shadeSoftness` 控制明暗边界。`specularCenter`、`specularRadius` 和 `specularShift` 使用归一化表面坐标，负的滑移量让高光逆着转头方向移动。乘暗权重随原画明度从 0.70 到 0.90 平滑衰减至零。半透明边缘按还原 Alpha 后的原画颜色判断。旧脚本中的 `unlitEllipses` 字段仍可读取，渲染器按像素明度保护高光。
+
+材质只改变预乘 RGB，保留纹理 Alpha 与 `gelGroups` 的覆盖和透光混合。自定义 Shader 会让启用的网格退出 Pixi 常规合批，省略某层的 `shading` 即恢复其默认材质。
+
+### 4.2 同槽混合与眼睑裁切
+
+`puppet.setPose({ slotMix: { arm: { down: 0.4, touch: 0.6 } } })` 让同一槽的两套图层在本帧同时可见。每个权重须在 0 到 1 之间，与图层透明度相乘。该槽中省略的状态权重为零。后续帧省略 `slotMix` 时恢复单状态选择。
+
+`clipPolygons` 接收由 `anchor`、`points`、`layers` 和可选的 `followMorph` 组成的数组。每个轮廓至少需要三个静息画布像素坐标点。轮廓跟随锚点图层的骨骼变换，开启 `followMorph` 时也跟随该层的参数化网格。轮廓优先于目标图层原有的遮罩。需要保留柔和眼白边缘时，可通过 `deform` 让眼白与上睫毛同步移动，虹膜继续使用 `clipTo`。
+
 ## 5. 实现与验证映射
 
 | 模块 | 落地文件 |

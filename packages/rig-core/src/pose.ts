@@ -131,6 +131,27 @@ const rigData = z.object({
   gates: z.array(gate).default([]),
   semantics: z.object({ellipses:z.array(z.object({x:id,y:id,a:z.number().positive(),b:z.number().positive()})).default([])}),
 })
+const unit = z.number().min(0).max(1)
+const rgb = z.int().min(0).max(0xffffff)
+const positive = z.number().positive()
+export const layerShadingSchema = z.strictObject({
+  dirX: z.number().min(-1).max(1),
+  dirY: z.number().min(-1).max(1).optional(),
+  /** Shared rest-canvas lighting rectangle. Defaults to this slice's bounds. */
+  surface: z.tuple([z.number(), z.number(), positive, positive]).optional(),
+  /** @deprecated Accepted for existing performance scripts. Highlight protection now follows painted luminance. */
+  unlitEllipses: z.array(z.tuple([z.number(), z.number(), positive, positive])).max(2).optional(),
+  shadeColor: rgb.optional(),
+  shadeOpacity: unit.optional(),
+  shadeSoftness: positive.max(1).optional(),
+  specularColor: rgb.optional(),
+  specularOpacity: unit.optional(),
+  specularCenter: z.tuple([z.number(), z.number()]).optional(),
+  specularRadius: z.tuple([positive, positive]).optional(),
+  specularShift: z.number().min(-1).max(1).optional(),
+})
+export type LayerShading = z.infer<typeof layerShadingSchema>
+
 export interface Part {
   layerId: string
   matrix: Matrix
@@ -138,6 +159,7 @@ export interface Part {
   visible: boolean
   opacity?: number
   tint?: number
+  shading?: LayerShading
   peekOpacity?: number
   peekAfter?: string
   clipTo?: string
@@ -145,12 +167,19 @@ export interface Part {
   mask?: Point[]
 }
 export interface PoseOptions {
+  /** Draw a slot's variants with these opacity weights for this pose. Omitted states are hidden. */
+  slotMix?: Record<string, Record<string, number>>
   /** Per-layer runtime opacity multipliers in `[0, 1]` (multiplied with any drive opacity). */
   opacity?: Record<string, number>
   /** Per-layer runtime RGB tint integers in `0x000000..0xffffff` (defaults to `0xffffff`). */
   tint?: Record<string, number>
+  shading?: Record<string, LayerShading>
   /** Per-layer runtime Alpha clipping mask target `layerId` (pass `null` to clear a static `layerSettings.clipTo`). */
   clipTo?: Record<string, string | null>
+  /** Stencil contours in rest-canvas pixels, carried by the anchor layer's rigid transform.
+   * followMorph also applies its authored parameter lattices, independently of procedural lid travel.
+   * A polygon takes precedence over a target layer's alpha or built-in eye mask for this pose. */
+  clipPolygons?: { anchor: string; points: Point[]; layers: string[]; followMorph?: boolean }[]
   /** Runtime cast-shadow overrides (replaces static `rig.json` `castShadows` for this frame; `[]` clears). */
   shadows?: CastShadow[]
   /** Run full triangle flip/self-intersection checkGeometry() pass (defaults to `true`). */
@@ -445,6 +474,14 @@ export function createRig(manifest: SliceManifest, raw: unknown) {
       }
     }
     const runtimeOpacity = options?.opacity
+    const slotMix = options?.slotMix
+    if (slotMix) for (const [id, weights] of Object.entries(slotMix)) {
+      const slot = caps.slots.find(s => s.id === id)
+      if (!slot) throw new Error('未知混合槽 ' + id)
+      for (const [state, weight] of Object.entries(weights))
+        if (!slot.states.includes(state) || !Number.isFinite(weight) || weight < 0 || weight > 1)
+          throw new Error('无效槽混合权重 ' + id + '/' + state)
+    }
     if (runtimeOpacity) {
       for (const [key, val] of Object.entries(runtimeOpacity)) {
         if (!layers.has(key)) throw new Error('未知透明度图层 ' + key)
@@ -459,6 +496,12 @@ export function createRig(manifest: SliceManifest, raw: unknown) {
         if (!Number.isInteger(val) || val < 0 || val > 0xffffff)
           throw new Error(key + ' @ ' + timeMs + ' ms · 着色 tint 须为 0x000000..0xffffff 整数')
       }
+    }
+    const shading = options?.shading
+    if (shading) for (const [key, material] of Object.entries(shading)) {
+      if (!layers.has(key)) throw new Error('未知动态着色图层 ' + key)
+      const check = layerShadingSchema.safeParse(material)
+      if (!check.success) throw new Error(key + ' · 无效动态着色参数 ' + check.error.message)
     }
     const runtimeClipTo = options?.clipTo
     if (runtimeClipTo) {
@@ -508,21 +551,24 @@ export function createRig(manifest: SliceManifest, raw: unknown) {
       const [x, y, width, height] = l.rect
       const pivot = b?.pivot ?? [x + width / 2, y + height / 2]
       const setting = settings.get(l.layerId)
+      const mix = b?.variant && slotMix?.[b.variant.slot]
+      const weight = mix && b?.variant ? (mix[b.variant.state] ?? 0) : undefined
       const result: Part = {
         layerId: l.layerId,
         pivot: transform(w, ...pivot),
         matrix: compose(w, [1, 0, 0, 1, x, y]),
-        visible: b?.variant
+        visible: weight !== undefined ? weight > 0 : b?.variant
           ? slots[b.variant.slot] === b.variant.state
           : (setting?.visible ?? l.visible),
       }
       const driveOpacity = opacities.get(l.layerId)
       const overrideOpacity = runtimeOpacity?.[l.layerId]
-      if (driveOpacity !== undefined || overrideOpacity !== undefined) {
-        result.opacity = (driveOpacity ?? 1) * (overrideOpacity ?? 1)
+      if (driveOpacity !== undefined || overrideOpacity !== undefined || weight !== undefined) {
+        result.opacity = (driveOpacity ?? 1) * (overrideOpacity ?? 1) * (weight ?? 1)
       }
       const overrideTint = runtimeTint?.[l.layerId]
       if (overrideTint !== undefined) result.tint = overrideTint
+      if (shading?.[l.layerId]) result.shading = shading[l.layerId]
       if (setting?.peekOpacity && setting.peekOpacity > 0) {
         result.peekOpacity = setting.peekOpacity
         if (setting.peekAfter) result.peekAfter = setting.peekAfter
@@ -617,6 +663,30 @@ export function createRig(manifest: SliceManifest, raw: unknown) {
       })
       iris.mask = contour
       white.mask = contour
+    }
+    for (const { anchor, points, layers: targets, followMorph } of options?.clipPolygons ?? []) {
+      if (!byPart.has(anchor)) throw new Error('未知裁切锚点 ' + anchor)
+      if (points.length < 3 || !points.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)))
+        throw new Error(anchor + ' · 裁切轮廓需要至少三个有限坐标点')
+      const carrier = world.get(anchor) ?? identity
+      let local = points
+      const group = followMorph && morphGroups.get(anchor)
+      if (group) {
+        const [left, top, width, height] = layers.get(anchor)!.rect
+        const uv = points.flatMap(([x, y]) => [(x - left) / width, (y - top) / height])
+        const offsets = Array<number>(uv.length).fill(0)
+        for (const morph of group.grids) {
+          const lattice = interpolateMorph(morph, parameters)
+          if (lattice) accumulateMorph(uv, morph.grid, lattice, offsets)
+        }
+        local = points.map(([x, y], i) => [x + offsets[2 * i]!, y + offsets[2 * i + 1]!])
+      }
+      const contour = local.map(([x, y]) => transform(carrier, x, y))
+      for (const id of targets) {
+        const part = byPart.get(id)
+        if (!part) throw new Error('未知裁切图层 ' + id)
+        part.mask = contour
+      }
     }
     for (const setting of layerSettings)
       if (setting.visible === false) byPart.get(setting.layerId)!.visible = false

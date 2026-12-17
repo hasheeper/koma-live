@@ -13,6 +13,8 @@ export const morphAxisSchema = z.strictObject({
 const divisions = z.int().min(1).max(MAX_FIELD_GRID)
 export const layerMorphGridSchema = z.strictObject({
   layerId: z.string().min(1),
+  /** Identifies optional generated roll grids for idempotent rebaking and removal. */
+  autoHead: z.literal('roll').optional(),
   grid: z.tuple([divisions, divisions]),
   axes: z.union([z.tuple([morphAxisSchema]), z.tuple([morphAxisSchema, morphAxisSchema])]),
   deltas: z.array(z.array(z.number().finite()).nullable()),

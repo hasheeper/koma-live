@@ -135,8 +135,11 @@ export async function runAuditMotion(argv) {
         input.deform,
         {
           opacity: input.opacity,
+          slotMix: input.slotMix,
           tint: input.tint,
+          shading: input.shading,
           clipTo: input.clipTo,
+          clipPolygons: input.clipPolygons,
           shadows: input.shadows,
           validateGeometry: true,
         },

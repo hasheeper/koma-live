@@ -15,6 +15,20 @@ const document = (grids: unknown[], base: unknown = blank) => editRig(manifest, 
 ])
 const size: [number,number] = [112,16]
 
+it('carries a blink stencil through the head morph without applying procedural lid travel twice', () => {
+  const rig = createRig(manifest, document([morph, pitch]))
+  const points: [number, number][] = [[16,56], [72,64], [128,72]]
+  const stencil = { anchor: 'strip', layers: ['strip'], points }
+  const field = { strip: { grid: [1,1] as [number,number], field: (): [number,number] => [0,5] } }
+  function mask(followMorph: boolean) {
+    return rig.pose({ yaw: .5, pitch: 1 }, undefined, {}, 0, {}, {}, field, {
+      clipPolygons: [{ ...stencil, followMorph }],
+    }).parts[0]!.mask
+  }
+  expect(mask(false)).toEqual(points)
+  expect(mask(true)).toEqual([[16,56], [74,68], [132,80]])
+})
+
 it('saves and clears morphs atomically, exports axes, clamps parameters and adds independent grids in rest pixels', () => {
   const doc = document([morph,pitch])
   const rig = createRig(manifest, JSON.parse(JSON.stringify(doc)))

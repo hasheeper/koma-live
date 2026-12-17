@@ -108,6 +108,25 @@ describe('buildAutoHeadMorphs (bounded 3D ellipsoidal anime skull)', () => {
     expect(pitchMetrics.downChinDyPx).toBeLessThan(pitchMetrics.downEyeDyPx)
   })
 
+  it('carries the fringe roots with a calibrated shell and leaves their tips free', () => {
+    const crown = manifest.layers.find(l => l.layerId === 'hair_crown')!
+    const fringeManifest = { ...manifest, layers: manifest.layers.map(l =>
+      l.layerId === 'bang_c' ? { ...l, rect: crown.rect } : l) }
+    const layers = { ...config.layers, bang_c: { role: 'front_bang', grid: [8, 6] },
+      sideburn_r: { role: 'back_hair' } }
+    const shellDome = { crown: 'hair_crown', rear: [{ layerId: 'sideburn_r', side: 'right' }],
+      center: [500, 260], radii: [260, 160], releaseY: [430, 620] }
+    const free = buildAutoHeadMorphs(fringeManifest, { ...config, layers }).morphs.find(m => m.layerId === 'bang_c')!
+    const { morphs } = buildAutoHeadMorphs(fringeManifest, { ...config, layers, geometry: { ...config.geometry, shellDome } })
+    const cap = morphs.find(m => m.layerId === 'hair_crown')!
+    const fringe = morphs.find(m => m.layerId === 'bang_c')!
+    const stride = 2 * (fringe.grid[0] + 1)
+    for (const pose of [0, 1, 2, 3, 5, 6, 7, 8]) {
+      expect(fringe.deltas[pose]!.slice(0, stride)).toEqual(cap.deltas[pose]!.slice(0, stride))
+      expect(fringe.deltas[pose]!.slice(-stride)).toEqual(free.deltas[pose]!.slice(-stride))
+    }
+  })
+
   it('deforms wide thin strips (brow), preserves 3D curvature without vertical squash on paired eyes, and keeps tiny dots rigid', () => {
     const res = buildAutoHeadMorphs(manifest, config)
 
@@ -249,4 +268,46 @@ describe('buildAutoHeadMorphs (bounded 3D ellipsoidal anime skull)', () => {
     // And in Yaw RIGHT, the hair whorl rotates cleanly ahead of the round outer top arch!
     expect(crown.deltas[5]![whorlMidIdx]! - crown.deltas[5]![topMidIdx]!).toBeGreaterThan(15)
   })
+})
+
+it('keeps eye width independent of cheek sculpting and bends the painted eye line without vertical squash', () => {
+  const legacy = buildAutoHeadMorphs(manifest, config)
+  const enhanced = buildAutoHeadMorphs(manifest, {
+    ...config, geometry: { ...config.geometry, cheekArc: .86, eyeArch: 1 },
+    layers: { ...config.layers, face_base: { ...config.layers.face_base, feature: 'contour' },
+      expr_eyes: { ...config.layers.expr_eyes, feature: 'eye' } },
+  })
+  const old = legacy.morphs.find(m => m.layerId === 'expr_eyes')!
+  const eyes = enhanced.morphs.find(m => m.layerId === 'expr_eyes')!
+  expect(eyes.deltas[5]).toEqual(old.deltas[5])
+  const rightCorner = eyes.grid[0] * 2 + 1
+  for (const [slot, direction] of [[1, 1], [7, -1]] as const) {
+    const row = eyes.deltas[slot]!, previous = old.deltas[slot]!
+    expect(direction * (row[rightCorner]! - previous[rightCorner]!)).toBeGreaterThan(3)
+    expect(row[rightCorner]).toBe(row.at(-1))
+  }
+  expect(enhanced.morphs[0]!.deltas[5]).not.toEqual(legacy.morphs[0]!.deltas[5])
+})
+
+it('keeps the nasal bridge aligned and bounds the far-side squeeze of painted noses and mouths', () => {
+  const newManifest = sliceManifestSchema.parse({ ...manifest, layers: [...manifest.layers,
+    { ...base.layers[0], layerId: 'nose', rect: [483, 460, 34, 28] },
+    { ...base.layers[0], layerId: 'mouth', rect: [476, 525, 48, 14] }] })
+  const layers = { ...config.layers, nose: { role: 'face', grid: [4, 2] }, mouth: { role: 'face', grid: [4, 2] } }
+  const baseline = buildAutoHeadMorphs(newManifest, { ...config, layers })
+  const current = buildAutoHeadMorphs(newManifest, { ...config, layers: {
+    ...layers, nose: { ...layers.nose, feature: 'nose' }, mouth: { ...layers.mouth, feature: 'mouth' },
+  } })
+  const change = (id: string, slot: number, k: number) => {
+    const get = (result: typeof current) => result.morphs.find(m => m.layerId === id)!.deltas[slot]![k]!
+    return get(current) - get(baseline)
+  }
+  for (const [slot, sign] of [[5, 1], [3, -1]] as const) {
+    expect(change('nose', slot, 4)).toBeCloseTo(change('nose', slot, 24), 4)
+    const far = sign === 1 ? 8 : 0, near = 8 - far
+    expect(-sign * change('nose', slot, far)).toBeGreaterThan(0)
+    expect(-sign * change('nose', slot, far)).toBeLessThanOrEqual(0.04 * 34)
+    expect(-sign * change('mouth', slot, far)).toBeLessThanOrEqual(0.045 * 48)
+    expect(-sign * change('mouth', slot, far)).toBeGreaterThan(3 * Math.abs(change('mouth', slot, near)))
+  }
 })

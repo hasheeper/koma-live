@@ -12,6 +12,7 @@ import {
   type CastShadow,
   type MeshFields,
   type Pose,
+  type PoseOptions,
   type Point,
   type RigSpec,
   type SliceManifest,
@@ -29,13 +30,16 @@ export interface LivePoseInput {
   rotations?: Record<string, number>
   parameters?: Record<string, number>
   slots?: Record<string, string>
+  slotMix?: PoseOptions['slotMix']
   deform?: MeshFields
   /** Per-layer runtime opacity multipliers in `[0, 1]`. */
   opacity?: Record<string, number>
   /** Per-layer runtime RGB tint integers in `0x000000..0xffffff`. */
   tint?: Record<string, number>
+  shading?: PoseOptions['shading']
   /** Per-layer runtime Alpha clipping mask target `layerId` (`null` clears static `clipTo`). */
   clipTo?: Record<string, string | null>
+  clipPolygons?: PoseOptions['clipPolygons']
   /** Runtime automatic clipped cast shadows (`[]` disables static `rig.json` `castShadows`). */
   shadows?: CastShadow[]
   timeMs?: number
@@ -121,8 +125,11 @@ export async function mountLiveRig(
       input.deform,
       {
         ...(input.opacity ? { opacity: input.opacity } : {}),
+        ...(input.slotMix ? { slotMix: input.slotMix } : {}),
         ...(input.tint ? { tint: input.tint } : {}),
+        ...(input.shading ? { shading: input.shading } : {}),
         ...(input.clipTo ? { clipTo: input.clipTo } : {}),
+        ...(input.clipPolygons ? { clipPolygons: input.clipPolygons } : {}),
         ...(input.shadows !== undefined ? { shadows: input.shadows } : {}),
         validateGeometry,
       },

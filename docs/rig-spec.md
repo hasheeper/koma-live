@@ -68,6 +68,16 @@
 
 用 `set-morphs` 编辑操作替换整个列表，传入空数组可清除；`set-head-calibration` 持久化头部 3D 校准参数（随 `exportRigSpec` 导出为 `rig-spec.json` 的 `headCalibration`，供演出脚本用 `ctx.physics.projectHeadAccessory` 同步驱动脑后头饰）。演出脚本调用 `puppet.setPose({parameters: {lift: 0.5}})`。设计期的 `validateGeometry` 使用最终世界三角面（单骨层按单骨行列式归一校验局部形变质量），`minRatio` 可提高对应 Morph 的面积比门槛。轻度 2.5D 头部九姿态可直接用零依赖的 `npm run rig -- auto-head` 生成（支持 `faceRelief` 面部浮雕、`crownDome` 径向球面圆润发冠、刚体 3D `horn` 旋转与 `eyePairCenters` 眼睑视差）。[插值与校验](../packages/rig-core/src/morph.ts) · [解析头部 Morph 生成器](../packages/rig-core/src/head-morph.ts) · [离线装配命令](offline-authoring.md)
 
+### 3.2 头部修形与壳厚验收
+
+在作品的 `head-rig.json` 中，`layers.*.feature` 可标记 `contour`、`eye`、`nose` 或 `mouth`。侧转时，`geometry.cheekArc` 控制眼窝以外的颊弧，鼻影仅作轻微水平收束，鼻梁和鼻尖共享形变以保留原画方向，远侧嘴角轻收。俯仰时，`geometry.eyeArch` 给眼片各列施加竖向弧度。两项强度范围均为 0 到 1。睫毛和扁平表情眼可在 `rig.json` 中设置 `layerSettings[].peekOpacity: 0`，让位于其前方的侧鬓正常遮挡眼尾。
+
+`geometry.shellDome` 让内发冠 `crown` 与 `rear` 的指定外缘（画面 `left`、`right` 或 `both`）共用穹顶运动。`center`、`radii`、由上到下的过渡区 `releaseY` 和测量高度 `sampleRows` 均用静息画布像素。配置采样高度后，`rig auto-head` 追踪各高度上 Alpha ≥ 128 的轮廓点，计算转动前后内外缘间距向量的变化量。`shellMetrics.worst` 给出九个转头与俯仰组合中的最差位置。设置 `maxThicknessDeltaPx` 后，超限会中止烘焙，露缇使用 2.5 px。
+
+露缇的 `zRatio` 以脸部半宽为单位，眼部用 0.015（虹膜）到 0.055（上睫毛），嘴用 0.088，鼻用 0.125。可用眼白同一行左右 Alpha 边缘的投影宽度校准透视，用鼻梁与鼻尖、两侧嘴角相对中心的位移校准局部修形。
+
+可选的 `parameters.roll` 用 `id` 和 `deg` 标定歪头修形。烘焙器给脸部和前发生成同层一维 Morph，按负角、中立、正角采样，与原有二维网格相加。`clipPolygons.followMorph` 同步应用两组位移。启用 Roll 后会体检 75 个组合，包含隐藏表情。移除配置并重新烘焙可清除自动生成的 Roll 网格。
+
 ## 4. 素材、图层身份与像素复原
 
 - **导入。** 美术在绘图软件拆层、补画与烘焙复杂效果。离线 PSD 导出器生成 `manifest.json`、`textures/*.png` 与独立导出的 `reference.png`，保留原画布尺寸、精确像素偏移、组树、可见性、不透明度、层序与稳定 `layerId`。

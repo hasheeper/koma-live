@@ -13,8 +13,9 @@ import {
   Sprite,
   Texture,
 } from 'pixi.js'
-import type { WebGLRenderer } from 'pixi.js'
-import type { Pose, SliceManifest } from '@koma-rig/rig-core'
+import type { Shader, WebGLRenderer } from 'pixi.js'
+import { createLayerMaterial } from './layer-shading.js'
+import type { PixelRect, Pose, SliceManifest } from '@koma-rig/rig-core'
 
 /** A flat render list. All deformation, parenting and time belong to rig-core. */
 export async function mountCharacter(
@@ -77,13 +78,15 @@ export async function mountCharacter(
   const records = new Map<
     string,
     {
-      mesh: Mesh<MeshGeometry>
+      mesh: Mesh<MeshGeometry, Shader>
       drawObject: Sprite | Mesh<MeshGeometry>
       opacity: number
+      rect: PixelRect
+      material?: ReturnType<typeof createLayerMaterial>
       width: number
       height: number
       erase?: Mesh<MeshGeometry>
-      peek?: Mesh<MeshGeometry>
+      peek?: Mesh<MeshGeometry, Shader>
       clip?: Graphics
       clipToId?: string
       topology?: number[]
@@ -121,6 +124,11 @@ export async function mountCharacter(
       r.mesh.mask = null
       if (r.erase) r.erase.mask = null
       if (r.peek) r.peek.mask = null
+      if (r.material) {
+        r.mesh.shader = null
+        if (r.peek) r.peek.shader = null
+        r.material.shader.destroy()
+      }
     }
     for (const sp of shadowPasses) {
       sp.maskedHolder.mask = null
@@ -206,6 +214,7 @@ export async function mountCharacter(
         mesh,
         drawObject: member ? groupSprite! : mesh,
         opacity: l.opacity,
+        rect: l.rect,
         width: w,
         height: h,
         erase,
@@ -328,6 +337,14 @@ export async function mountCharacter(
       if (wy > out[3]) out[3] = wy
     }
   }
+  function setMaterial(mesh: Mesh<MeshGeometry, Shader>, shader: Shader | null) {
+    if (mesh.shader === shader) return
+    mesh.shader = shader
+    // Pixi caches the batch path per mesh and stops validating siblings after the
+    // first structural change. Refresh this mesh even if several layers switch together.
+    mesh.unload()
+    if (mesh.parentRenderGroup) mesh.parentRenderGroup.structureDidChange = true
+  }
   function update(pose: Pose) {
     const order = new Map(pose.parts.map((p, i) => [p.layerId, i]))
     const byPart = new Map(pose.parts.map((p) => [p.layerId, p]))
@@ -342,6 +359,13 @@ export async function mountCharacter(
       r.mesh.visible = p.visible
       r.mesh.alpha = r.opacity * (p.opacity ?? 1)
       r.mesh.tint = tint
+      if (p.shading) {
+        r.material ??= createLayerMaterial(r.mesh.texture, r.rect)
+        r.material.update(p.shading)
+        setMaterial(r.mesh, r.material.shader)
+      } else if (r.material) {
+        setMaterial(r.mesh, null)
+      }
       if (r.erase) {
         r.erase.setFromMatrix(matrix)
         r.erase.visible = p.visible
@@ -377,6 +401,7 @@ export async function mountCharacter(
         r.peek.visible = p.visible
         r.peek.alpha = r.opacity * (p.opacity ?? 1) * p.peekOpacity
         r.peek.tint = tint
+        if (r.material) setMaterial(r.peek, r.mesh.shader)
       } else if (r.peek) {
         r.peek.visible = false
       }
